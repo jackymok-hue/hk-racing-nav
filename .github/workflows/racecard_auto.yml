@@ -1,0 +1,47 @@
+name: HKJC Real Racecard & Picks Auto Fetch
+
+on:
+  schedule:
+    # 賽前一日傍晚 19:00 HKT（星期二、五：UTC 11:00）
+    - cron: '0 11 * * 2,5'
+    # 賽日朝早 08:15 HKT（星期三、六、日：UTC 00:15）
+    - cron: '15 0 * * 0,3,6'
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'OpenRouter 模型 ID（可留空用預設）'
+        required: false
+        default: 'google/gemini-2.0-flash-exp:free'
+
+permissions:
+  contents: write
+
+jobs:
+  fetch-racecard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下載最新專案檔案
+        uses: actions/checkout@v4
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安裝所需套件
+        run: pip install requests beautifulsoup4 openai
+
+      - name: 抓取馬會真實排位並生成多彩池心水
+        env:
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          OPENROUTER_MODEL: ${{ github.event.inputs.model || 'google/gemini-2.0-flash-exp:free' }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+        run: python bots/racecard_bot.py
+
+      - name: 儲存真實排位同心水回 Repo
+        run: |
+          git config user.name "HKJC Racecard Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/raceday_state.json
+          git diff --staged --quiet || (git commit -m "Auto-update real HKJC racecard & picks" && git push)
