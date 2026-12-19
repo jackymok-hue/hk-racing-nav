@@ -1,0 +1,47 @@
+{
+  "date": "2026-12-20",
+  "venue": "沙田 (ST)",
+  "course": "草地 C+3 跑道",
+  "last_updated": "08:30 HKT",
+  "weather": {
+    "district": "沙田",
+    "rainfall_1h_mm": 0.0,
+    "going": "好地",
+    "rain_alert": false
+  },
+  "track_bias": {
+    "sample_races": 0,
+    "pace_bias": "待開跑觀察",
+    "lane_bias": "待開跑觀察",
+    "notes": "賽前基準：沙田 C+3 跑道歷史上偏利前領及貼欄馬匹，留意頭兩場實戰驗證。"
+  },
+  "races": {
+    "R1": {
+      "title": "第1場｜第四班 1400米",
+      "expected_pace": "正常偏慢",
+      "betting_ref": "示範階段：待接駁正式排位與晨操數據後自動更新。",
+      "top_picks": [
+        {
+          "horse_no": 5,
+          "name": "示範馬匹A",
+          "role": "重心膽",
+          "score": 86,
+          "trackwork_grade": "A-",
+          "trackwork_note": "賽前快跳三課，騎師親操，試泥閘走勢爽朗收勢有餘。",
+          "history_note": "同程 5 戰 2 冠 1 亞，近兩仗末段 400 米均快過標準時間。",
+          "reason": "抽內檔兼合 C+3 預期形勢，狀態處於上升軌。"
+        },
+        {
+          "horse_no": 2,
+          "name": "示範馬匹B",
+          "role": "主要配腳",
+          "score": 79,
+          "trackwork_grade": "B+",
+          "trackwork_note": "拍跳走勢主動，神色對辦，惟略嫌出腳稍緊。",
+          "history_note": "落四班首次出賽，過往同班同程上名率達 60%。",
+          "reason": "班次佔優，但如步速偏慢要提防直路受困。"
+        }
+      ]
+    }
+  }
+}
