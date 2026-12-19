@@ -2,12 +2,12 @@
   "date": "2026-12-20",
   "venue": "沙田 (ST)",
   "course": "草地 C+3 跑道",
-  "last_updated": "2026-12-20 05:26 HKT",
+  "last_updated": "08:30 HKT",
   "weather": {
     "district": "沙田",
-    "rainfall_1h_mm": 6.0,
-    "going": "有雨，留意最新掛牌變化",
-    "rain_alert": true
+    "rainfall_1h_mm": 0.0,
+    "going": "好地",
+    "rain_alert": false
   },
   "track_bias": {
     "sample_races": 0,
@@ -17,9 +17,14 @@
   },
   "races": {
     "R1": {
-      "title": "第1場｜第四班 1400米",
+      "title": "第1場｜第四班 1400米（示範資料，請用網頁貼入馬會最新排位覆蓋）",
       "expected_pace": "正常偏慢",
-      "betting_ref": "示範階段：待接駁正式排位與晨操數據後自動更新。",
+      "runners": {
+        "2": "示範馬匹B",
+        "5": "示範馬匹A",
+        "8": "示範馬匹C",
+        "11": "示範馬匹D"
+      },
       "top_picks": [
         {
           "horse_no": 5,
@@ -40,8 +45,85 @@
           "trackwork_note": "拍跳走勢主動，神色對辦，惟略嫌出腳稍緊。",
           "history_note": "落四班首次出賽，過往同班同程上名率達 60%。",
           "reason": "班次佔優，但如步速偏慢要提防直路受困。"
+        },
+        {
+          "horse_no": 8,
+          "name": "示範馬匹C",
+          "role": "半冷配腳",
+          "score": 74,
+          "trackwork_grade": "B",
+          "trackwork_note": "近期快跳走勢漸起，收身較上仗理想。",
+          "history_note": "同場同程曾入前四，今仗負磅減輕。",
+          "reason": "適合拖入位置Q及三重彩腳。"
+        },
+        {
+          "horse_no": 11,
+          "name": "示範馬匹D",
+          "role": "冷腳伏兵",
+          "score": 70,
+          "trackwork_grade": "B",
+          "trackwork_note": "泥閘末段追勢不俗，走勢輕鬆。",
+          "history_note": "輕磅馬遇慢步速如能早段跟前有望爆冷入前四。",
+          "reason": "專作四連環及四重彩拖腳提高回報。"
         }
-      ]
+      ],
+      "betting_pools": [
+        {
+          "pool": "獨贏 / 位置",
+          "strategy": "主力單投",
+          "bankers": [5],
+          "legs": [],
+          "selection_display": "獨贏及位置：#5 示範馬匹A",
+          "reason": "評分與檔位最突出，適合做主力穩膽。",
+          "flexi_tip": "每注最低 $10"
+        },
+        {
+          "pool": "連贏 (Q) / 位置Q (QP)",
+          "strategy": "單膽拖腳",
+          "bankers": [5],
+          "legs": [2, 8],
+          "selection_display": "膽：#5 示範馬匹A 拖 #2 示範馬匹B、#8 示範馬匹C",
+          "reason": "位置Q 頭三名任中兩隻即派彩，防守力高。",
+          "flexi_tip": "共 2 注，每注 $10 起"
+        },
+        {
+          "pool": "單T",
+          "strategy": "單膽拖腳",
+          "bankers": [5],
+          "legs": [2, 8, 11],
+          "selection_display": "膽：#5 示範馬匹A 拖 #2 示範馬匹B、#8 示範馬匹C、#11 示範馬匹D",
+          "reason": "毋須順序，適合有穩膽但二三名接近嘅局面。",
+          "flexi_tip": "共 3 注（總額滿 $100 可靈活玩低至 $1）"
+        },
+        {
+          "pool": "三重彩",
+          "strategy": "單膽複式 / 指定頭馬拖腳",
+          "bankers": [5],
+          "legs": [2, 8, 11],
+          "selection_display": "冠軍膽：#5 示範馬匹A ＞ 二三名複式拖 #2 示範馬匹B、#8 示範馬匹C、#11 示範馬匹D",
+          "reason": "預期 #5 示範馬匹A 搶佔好位直奔終點，博順序高倍數。",
+          "flexi_tip": "共 6 注（如用四馬全複式 24 注，滿 $100 可靈活玩低至 $1）"
+        },
+        {
+          "pool": "四連環",
+          "strategy": "單膽拖腳",
+          "bankers": [5],
+          "legs": [2, 8, 11],
+          "selection_display": "膽：#5 示範馬匹A 拖 #2 示範馬匹B、#8 示範馬匹C、#11 示範馬匹D",
+          "reason": "四隻入晒頭四即中，毋須順序，門檻較四重彩平易。",
+          "flexi_tip": "每注 $10；多加配腳滿 $100 可靈活玩低至 $1"
+        },
+        {
+          "pool": "四重彩",
+          "strategy": "單膽／雙膽拖冷腳",
+          "bankers": [5, 2],
+          "legs": [8, 11],
+          "selection_display": "膽：#5 示範馬匹A、#2 示範馬匹B（複式頭二／互串）拖 #8 示範馬匹C、#11 示範馬匹D",
+          "reason": "小注刀仔鋸大樹，拉高冷腳上名回報。",
+          "flexi_tip": "每注項總額滿 $24 即可靈活玩每注低至 $1"
+        }
+      ],
+      "betting_ref": "主力以 #5 示範馬匹A 做膽，配 #2 示範馬匹B、#8 示範馬匹C 買位置Q 及連贏；進階可加 #11 示範馬匹D 拖三重彩及四重彩靈活玩。"
     }
   }
 }
