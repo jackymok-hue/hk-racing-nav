@@ -1,0 +1,46 @@
+name: Weather & Rain Auto Watch
+
+on:
+  schedule:
+    # 星期三夜馬：香港時間 18:00-23:30 (UTC 10:00-15:30)
+    - cron: '*/30 10-15 * * 3'
+    # 星期六／日日馬：香港時間 08:00-18:30 (UTC 00:00-10:30)
+    - cron: '*/30 0-10 * * 0,6'
+  workflow_dispatch:
+    inputs:
+      force_push:
+        description: '手動測試時強制發送手機通知（true/false）'
+        required: false
+        default: 'true'
+
+permissions:
+  contents: write
+
+jobs:
+  check-weather:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 下載最新專案檔案
+        uses: actions/checkout@v4
+
+      - name: 設定 Python 環境
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: 安裝 requests 套件
+        run: pip install requests
+
+      - name: 檢查天文台實時雨量並推送通知
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
+          FORCE_PUSH: ${{ github.event.inputs.force_push || 'false' }}
+        run: python bots/weather_bot.py
+
+      - name: 將最新天氣狀態寫回 Repo
+        run: |
+          git config user.name "Racing Weather Bot"
+          git config user.email "bot@users.noreply.github.com"
+          git add data/raceday_state.json
+          git diff --staged --quiet || (git commit -m "Auto-update HKO weather" && git push)
