@@ -2,3 +2,4 @@ streamlit
 requests
 openai
 opencv-python-headless
+beautifulsoup4
