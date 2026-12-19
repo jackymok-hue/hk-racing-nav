@@ -409,7 +409,7 @@ def fetch_all_races_with_browser() -> list[dict]:
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
         print("正在用瀏覽器開啟馬會第 1 場排位表...")
-        page.goto(HKJC_RACECARD_URL, wait_until="networkidle", timeout=45000)
+        page.goto(HKJC_RACECARD_URL, wait_until="domcontentloaded", timeout=45000)
         try:
             page.wait_for_selector("a[href*='Horse.aspx'], a[href*='HorseId=']", timeout=15000)
         except Exception:
@@ -443,7 +443,7 @@ def fetch_all_races_with_browser() -> list[dict]:
                 continue
             print(f"正在抓取第 {race_no} 場...")
             try:
-                page.goto(race_url, wait_until="networkidle", timeout=45000)
+                page.goto(race_url, wait_until="", timeout=45000)
                 try:
                     page.wait_for_selector("a[href*='Horse.aspx'], a[href*='HorseId=']", timeout=12000)
                 except Exception:
