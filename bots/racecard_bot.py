@@ -4,7 +4,7 @@ import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qs, urlencode, urljoin, urlparse, urlunparse
 
 from bs4 import BeautifulSoup
 from openai import OpenAI
@@ -29,29 +29,42 @@ FLEXI_MAP = {
 
 FALLBACK_MODELS = [
     "google/gemini-2.0-flash-exp:free",
-    "meta-llama/llama-3.3-70b-instruct:free",
     "openrouter/free",
+    "meta-llama/llama-3.3-70b-instruct:free",
 ]
 
 
-def build_race_url(base_url: str, race_no: int) -> str:
-    """保留第 1 場自動跳轉後嘅 RaceDate 同 Racecourse，只切換 RaceNo。"""
-    parsed = urlparse(base_url)
-    qs = parse_qs(parsed.query)
-    qs["RaceNo"] = [str(race_no)]
-    new_query = urlencode(qs, doseq=True)
-    return urlunparse(parsed._replace(query=new_query))
+def extract_race_urls(html: str, current_url: str) -> dict[int, str]:
+    """從第 1 場頁面自動找出當日全部場次（R1 至尾場）嘅官方連結。"""
+    soup = BeautifulSoup(html, "html.parser")
+    race_urls: dict[int, str] = {}
 
+    for a in soup.find_all("a", href=True):
+        href = a["href"]
+        m = re.search(r"RaceNo=(\d{1,2})\b", href, flags=re.IGNORECASE)
+        if m:
+            rno = int(m.group(1))
+            if 1 <= rno <= 12 and rno not in race_urls:
+                race_urls[rno] = urljoin(current_url, href)
 
-def detect_total_races(html: str) -> int:
-    """由第 1 場頁面嘅場次按鈕自動偵測全日總場數（8至11場）。"""
-    nums = [int(m) for m in re.findall(r"RaceNo=(\d{1,2})", html, flags=re.IGNORECASE)]
-    valid = [n for n in nums if 1 <= n <= 12]
-    return max(valid) if valid else 11
+    # 確保第 1 場存在；若未搵到分場連結，改用預設參數遞增
+    race_urls.setdefault(1, current_url)
+    max_race = max(race_urls.keys())
+    if max_race == 1:
+        max_race = 11
+
+    parsed = urlparse(current_url)
+    for rno in range(2, max_race + 1):
+        if rno not in race_urls:
+            qs = parse_qs(parsed.query)
+            qs["RaceNo"] = [str(rno)]
+            race_urls[rno] = urlunparse(parsed._replace(query=urlencode(qs, doseq=True)))
+
+    return dict(sorted(race_urls.items()))
 
 
 def parse_hkjc_race_page(html: str, race_no: int) -> dict | None:
-    """修正斷行空格問題，精準抽出當日每一場嘅真實馬號、馬名、檔位、負磅、騎練同近績。"""
+    """修正外框嵌套表格問題：先精準定位內層排位表，再配 HorseId 連結作雙重後備。"""
     soup = BeautifulSoup(html, "html.parser")
     full_text = soup.get_text("\n", strip=True)
 
@@ -74,7 +87,10 @@ def parse_hkjc_race_page(html: str, race_no: int) -> dict | None:
         course = "草地跑道"
 
     # 2. 場次標題（班次及路程）
-    cls_match = re.search(r"(第[一二三四五]班|新馬賽|香港[一二三]級賽|國際[一二三]級賽|四歲馬經典賽事)", full_text)
+    cls_match = re.search(
+        r"(第[一二三四五]班|新馬賽|香港[一二三]級賽|國際[一二三]級賽|四歲馬經典賽事)",
+        full_text,
+    )
     dist_match = re.search(r"(\d{4}米)", full_text)
     race_cls = cls_match.group(1) if cls_match else ""
     race_dist = dist_match.group(1) if dist_match else ""
@@ -82,86 +98,133 @@ def parse_hkjc_race_page(html: str, race_no: int) -> dict | None:
     title_parts = [p for p in [race_cls, race_dist, surface] if p]
     race_title = f"第{race_no}場｜{' '.join(title_parts)}" if title_parts else f"第{race_no}場"
 
-    # 3. 清除表頭斷行同空格後定位欄位（修正「馬匹 編號」讀唔到嘅問題）
+    runners: dict[str, str] = {}
+    runner_details: list[dict] = []
+    runner_lines: list[str] = []
+
+    # 3A. 主解析：只檢查「直接子格 (recursive=False)」同短標題文字，徹底避開外框大表格
     target_table = None
     col_map: dict[str, int] = {}
 
     for table in soup.find_all("table"):
-        rows = table.find_all("tr")
-        for row in rows[:5]:
-            cells = [re.sub(r"\s+", "", c.get_text("", strip=True)) for c in row.find_all(["th", "td"])]
-            if not cells:
+        for row in table.find_all("tr"):
+            direct_cells = row.find_all(["th", "td"], recursive=False)
+            if len(direct_cells) < 5:
                 continue
-            has_name = any("馬名" in c for c in cells)
-            has_no = any(("馬匹編號" in c or c in {"編號", "馬號"}) for c in cells)
+            texts = [re.sub(r"\s+", "", c.get_text("", strip=True)) for c in direct_cells]
+            has_name = any(t == "馬名" for t in texts)
+            has_no = any(t in {"馬匹編號", "編號", "馬號"} for t in texts)
             if has_name and has_no:
                 target_table = table
-                for idx, txt in enumerate(cells):
-                    if ("馬匹編號" in txt or txt in {"編號", "馬號"}) and "no" not in col_map:
+                col_map = {}
+                for idx, txt in enumerate(texts):
+                    if txt in {"馬匹編號", "編號", "馬號"} and "no" not in col_map:
                         col_map["no"] = idx
-                    elif "馬名" in txt and "name" not in col_map:
+                    elif txt == "馬名" and "name" not in col_map:
                         col_map["name"] = idx
-                    elif "近績" in txt and "form" not in col_map:
+                    elif "近績" in txt and len(txt) <= 8 and "form" not in col_map:
                         col_map["form"] = idx
-                    elif "負磅" in txt and "weight" not in col_map:
+                    elif "負磅" in txt and len(txt) <= 6 and "weight" not in col_map:
                         col_map["weight"] = idx
-                    elif "騎師" in txt and "jockey" not in col_map:
+                    elif "騎師" in txt and len(txt) <= 6 and "jockey" not in col_map:
                         col_map["jockey"] = idx
-                    elif "檔位" in txt and "draw" not in col_map:
+                    elif "檔位" in txt and len(txt) <= 6 and "draw" not in col_map:
                         col_map["draw"] = idx
-                    elif "練馬師" in txt and "trainer" not in col_map:
+                    elif "練馬師" in txt and len(txt) <= 6 and "trainer" not in col_map:
                         col_map["trainer"] = idx
-                    elif "評分" in txt and "+/-" not in txt and "rating" not in col_map:
+                    elif "評分" in txt and "+/-" not in txt and len(txt) <= 6 and "rating" not in col_map:
                         col_map["rating"] = idx
                 break
         if target_table:
             break
 
-    if not target_table or "no" not in col_map or "name" not in col_map:
-        return None
+    if target_table and "no" in col_map and "name" in col_map:
+        for row in target_table.find_all("tr"):
+            direct_cells = row.find_all("td", recursive=False)
+            if len(direct_cells) <= max(col_map["no"], col_map["name"]):
+                continue
 
-    runners: dict[str, str] = {}
-    runner_details: list[dict] = []
-    runner_lines: list[str] = []
+            no_str = re.sub(r"\s+", "", direct_cells[col_map["no"]].get_text("", strip=True))
+            if not no_str.isdigit():
+                continue
+            no_int = int(no_str)
+            if not (1 <= no_int <= 14):
+                continue
 
-    for row in target_table.find_all("tr"):
-        cells = [c.get_text(" ", strip=True) for c in row.find_all("td")]
-        if len(cells) <= max(col_map["no"], col_map["name"]):
-            continue
+            name_cell = direct_cells[col_map["name"]]
+            horse_a = name_cell.find("a")
+            raw_name = horse_a.get_text("", strip=True) if horse_a else name_cell.get_text("", strip=True)
+            clean_name = re.sub(r"\s+", "", raw_name)
+            if not clean_name or "退出" in clean_name:
+                continue
 
-        no_str = re.sub(r"\s+", "", cells[col_map["no"]])
-        if not no_str.isdigit():
-            continue
-        no_int = int(no_str)
-        if not (1 <= no_int <= 14):
-            continue
+            runners[str(no_int)] = clean_name
 
-        raw_name = re.sub(r"\s+", "", cells[col_map["name"]])
-        if not raw_name or "退出" in raw_name:
-            continue
+            def pick_col(key: str) -> str:
+                idx = col_map.get(key)
+                if idx is None or idx >= len(direct_cells):
+                    return "-"
+                return re.sub(r"\s+", " ", direct_cells[idx].get_text(" ", strip=True)) or "-"
 
-        runners[str(no_int)] = raw_name
+            detail = {
+                "horse_no": no_int,
+                "name": clean_name,
+                "draw": pick_col("draw"),
+                "weight": pick_col("weight"),
+                "jockey": pick_col("jockey"),
+                "trainer": pick_col("trainer"),
+                "rating": pick_col("rating"),
+                "form": pick_col("form"),
+            }
+            runner_details.append(detail)
+            runner_lines.append(
+                f"#{no_int} {clean_name}｜檔位:{detail['draw']}｜負磅:{detail['weight']}｜"
+                f"騎師:{detail['jockey']}｜練馬師:{detail['trainer']}｜"
+                f"評分:{detail['rating']}｜近績:{detail['form']}"
+            )
 
-        def pick_col(key: str) -> str:
-            idx = col_map.get(key)
-            return cells[idx].strip() if idx is not None and idx < len(cells) else "-"
+    # 3B. 雙重保險：如果表格標題格式有變，直接掃描包含馬會 HorseId 連結嘅資料列
+    if not runners:
+        for row in soup.find_all("tr"):
+            horse_link = row.find("a", href=re.compile(r"Horse\.aspx|HorseId=", re.IGNORECASE))
+            if not horse_link:
+                continue
+            direct_cells = row.find_all("td", recursive=False)
+            if len(direct_cells) < 4:
+                continue
+            no_str = re.sub(r"\s+", "", direct_cells[0].get_text("", strip=True))
+            if not no_str.isdigit():
+                continue
+            no_int = int(no_str)
+            if not (1 <= no_int <= 14) or str(no_int) in runners:
+                continue
 
-        detail = {
-            "horse_no": no_int,
-            "name": raw_name,
-            "draw": pick_col("draw"),
-            "weight": pick_col("weight"),
-            "jockey": pick_col("jockey"),
-            "trainer": pick_col("trainer"),
-            "rating": pick_col("rating"),
-            "form": pick_col("form"),
-        }
-        runner_details.append(detail)
-        runner_lines.append(
-            f"#{no_int} {raw_name}｜檔位:{detail['draw']}｜負磅:{detail['weight']}｜"
-            f"騎師:{detail['jockey']}｜練馬師:{detail['trainer']}｜"
-            f"評分:{detail['rating']}｜近績:{detail['form']}"
-        )
+            clean_name = re.sub(r"\s+", "", horse_link.get_text("", strip=True))
+            if not clean_name or "退出" in clean_name:
+                continue
+
+            jockey_a = row.find("a", href=re.compile(r"JockeyProfile", re.IGNORECASE))
+            trainer_a = row.find("a", href=re.compile(r"TrainerProfile", re.IGNORECASE))
+            jockey = jockey_a.get_text("", strip=True) if jockey_a else "-"
+            trainer = trainer_a.get_text("", strip=True) if trainer_a else "-"
+
+            runners[str(no_int)] = clean_name
+            detail = {
+                "horse_no": no_int,
+                "name": clean_name,
+                "draw": direct_cells[8].get_text("", strip=True) if len(direct_cells) > 8 else "-",
+                "weight": direct_cells[5].get_text("", strip=True) if len(direct_cells) > 5 else "-",
+                "jockey": jockey,
+                "trainer": trainer,
+                "rating": direct_cells[10].get_text("", strip=True) if len(direct_cells) > 10 else "-",
+                "form": direct_cells[1].get_text("", strip=True) if len(direct_cells) > 1 else "-",
+            }
+            runner_details.append(detail)
+            runner_lines.append(
+                f"#{no_int} {clean_name}｜檔位:{detail['draw']}｜負磅:{detail['weight']}｜"
+                f"騎師:{detail['jockey']}｜練馬師:{detail['trainer']}｜"
+                f"評分:{detail['rating']}｜近績:{detail['form']}"
+            )
 
     if not runners:
         return None
@@ -297,7 +360,7 @@ def analyze_race_with_ai(client: OpenAI, primary_model: str, race_info: dict, we
 
 
 def build_fallback_race(race_info: dict, error_note: str) -> dict:
-    """即使某場 AI 暫時繁忙，仍然保留當場全部真實出賽馬名，可於網頁一鍵重算。"""
+    """即使某場 AI 限速，仍然保留當場全部真實出賽馬名，可於網頁一鍵重算。"""
     runners = race_info["runners"]
     top4 = race_info["runner_details"][:4]
     return {
@@ -318,12 +381,12 @@ def build_fallback_race(race_info: dict, error_note: str) -> dict:
             for d in top4
         ],
         "betting_pools": [],
-        "betting_ref": f"已載入全部 {len(runners)} 匹真實馬名；自動分析遇限速（{error_note}），請於網頁按「一鍵 AI 重算今場」。",
+        "betting_ref": f"已載入全部 {len(runners)} 匹真實馬名；自動分析遇限速（{error_note}），請於網頁按「🤖 結合最新偏差重算今場」。",
     }
 
 
 def fetch_all_races_with_browser() -> list[dict]:
-    """用無頭 Chrome 瀏覽器由第 1 場抓到當日最後一場。"""
+    """用無頭 Chrome 瀏覽器由第 1 場抓到當日尾場。"""
     all_infos: list[dict] = []
     first_runners = None
 
@@ -346,44 +409,46 @@ def fetch_all_races_with_browser() -> list[dict]:
         page.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
 
         print("正在用瀏覽器開啟馬會第 1 場排位表...")
-        page.goto(HKJC_RACECARD_URL, wait_until="domcontentloaded", timeout=45000)
+        page.goto(HKJC_RACECARD_URL, wait_until="networkidle", timeout=45000)
         try:
-            page.wait_for_function(
-                "() => document.body && document.body.innerText.includes('馬名')",
-                timeout=15000,
-            )
+            page.wait_for_selector("a[href*='Horse.aspx'], a[href*='HorseId=']", timeout=15000)
         except Exception:
             pass
-        page.wait_for_timeout(2000)
+        page.wait_for_timeout(1500)
 
         first_url = page.url
         html1 = page.content()
         info1 = parse_hkjc_race_page(html1, 1)
 
         if not info1:
-            page_title = page.title()
-            snippet = re.sub(r"\s+", " ", BeautifulSoup(html1, "html.parser").get_text(" ", strip=True))[:260]
+            soup_dbg = BeautifulSoup(html1, "html.parser")
+            horse_links_cnt = len(soup_dbg.find_all("a", href=re.compile(r"Horse", re.IGNORECASE)))
+            tables_cnt = len(soup_dbg.find_all("table"))
+            body_tail = re.sub(r"\s+", " ", soup_dbg.get_text(" ", strip=True))[-350:]
             browser.close()
-            raise RuntimeError(f"第 1 場仍未能解析排位｜標題：{page_title}｜頁面內容預覽：{snippet}")
+            raise RuntimeError(
+                f"第 1 場解析失敗｜網址：{first_url}｜表格數：{tables_cnt}｜Horse連結數：{horse_links_cnt}｜頁面後半段：{body_tail}"
+            )
 
-        total_races = detect_total_races(html1)
-        print(f"偵測到當日共 {total_races} 場賽事（{info1['date']} {info1['venue']} {info1['course']}）")
+        race_urls = extract_race_urls(html1, first_url)
+        print(
+            f"成功解析第 1 場（{len(info1['runners'])} 匹馬）！偵測到當日共 {len(race_urls)} 場："
+            f"{info1['date']} {info1['venue']} {info1['course']}"
+        )
         first_runners = info1["runners"]
         all_infos.append(info1)
 
-        for race_no in range(2, total_races + 1):
-            race_url = build_race_url(first_url, race_no)
+        for race_no, race_url in race_urls.items():
+            if race_no == 1:
+                continue
             print(f"正在抓取第 {race_no} 場...")
             try:
-                page.goto(race_url, wait_until="domcontentloaded", timeout=45000)
+                page.goto(race_url, wait_until="networkidle", timeout=45000)
                 try:
-                    page.wait_for_function(
-                        "() => document.body && document.body.innerText.includes('馬名')",
-                        timeout=12000,
-                    )
+                    page.wait_for_selector("a[href*='Horse.aspx'], a[href*='HorseId=']", timeout=12000)
                 except Exception:
                     pass
-                page.wait_for_timeout(1500)
+                page.wait_for_timeout(1200)
                 html_n = page.content()
                 info_n = parse_hkjc_race_page(html_n, race_no)
             except Exception as e:
@@ -394,6 +459,7 @@ def fetch_all_races_with_browser() -> list[dict]:
                 print(f"第 {race_no} 場無新資料或重複，結束抓取。")
                 break
 
+            print(f"  -> 第 {race_no} 場成功：{info_n['title']}（{len(info_n['runners'])} 匹真實馬）")
             all_infos.append(info_n)
 
         browser.close()
@@ -425,59 +491,4 @@ def main():
 
     for idx, info in enumerate(all_infos, start=1):
         race_key = f"R{idx}"
-        print(f"處理 {race_key}（{info['title']}｜共 {len(info['runners'])} 匹真實馬）...")
-        if client:
-            try:
-                plan = analyze_race_with_ai(
-                    client=client,
-                    primary_model=primary_model,
-                    race_info=info,
-                    weather=state.get("weather", {}),
-                    track_bias=state.get("track_bias", {}),
-                )
-                fetched_races[race_key] = plan
-                print(f"  -> {race_key} AI 心水同 7 大彩池生成完成")
-            except Exception as e:
-                print(f"  -> {race_key} AI 暫時限速：{e}")
-                fetched_races[race_key] = build_fallback_race(info, str(e)[:80])
-            time.sleep(3)
-        else:
-            fetched_races[race_key] = build_fallback_race(info, "未設定 OPENROUTER_API_KEY")
-
-    now_str = datetime.now(HKT).strftime("%Y-%m-%d %H:%M HKT")
-    is_new_day = state.get("date") != meeting_meta["date"]
-
-    state["date"] = meeting_meta["date"]
-    state["venue"] = meeting_meta["venue"]
-    state["course"] = meeting_meta["course"]
-    state["last_updated"] = now_str
-    state["weather"]["district"] = "灣仔" if "快活谷" in meeting_meta["venue"] else "沙田"
-
-    if is_new_day:
-        state["track_bias"] = {
-            "sample_races": 0,
-            "pace_bias": "待開跑觀察",
-            "lane_bias": "待開跑觀察",
-            "notes": f"賽前基準：{meeting_meta['venue']} {meeting_meta['course']}，開跑後將隨實戰修正。",
-        }
-
-    # 徹底覆寫成全日真實場次同真實馬名，清除所有示範馬匹
-    state["races"] = fetched_races
-
-    STATE_PATH.write_text(
-        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
-        encoding="utf-8",
-    )
-    print(f"大功告成！已寫入全日 {len(fetched_races)} 場真實賽事及馬名。")
-
-    r1_picks = fetched_races.get("R1", {}).get("top_picks", [])
-    r1_preview = "、".join(f"#{p['horse_no']} {p['name']}" for p in r1_picks[:2]) if r1_picks else "點擊查看詳情"
-    send_push(
-        title=f"🏇 {meeting_meta['date']} 全日 {len(fetched_races)} 場真實心水已更新",
-        message=f"{meeting_meta['venue']} {meeting_meta['course']}｜R1 焦點：{r1_preview}",
-        priority=4,
-    )
-
-
-if __name__ == "__main__":
-    main()
+        print(f"分析 {race_key}（{info['
