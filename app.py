@@ -1,6 +1,6 @@
 import json
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
-import requests
 import streamlit as st
 
 from bots.ai_analyzer import (
@@ -8,6 +8,7 @@ from bots.ai_analyzer import (
     generate_full_race_plan,
     parse_hkjc_racecard,
 )
+from bots.github_sync import load_state_from_github, save_state_to_github
 from bots.history_db import (
     add_race_record,
     format_profile_for_ai,
@@ -19,6 +20,7 @@ from bots.history_db import (
 
 st.set_page_config(page_title="香港賽馬日導航", page_icon="🏇", layout="wide")
 init_db()
+HKT = timezone(timedelta(hours=8))
 
 # --- 1. 登入密碼保護 ---
 if "authenticated" not in st.session_state:
@@ -36,7 +38,52 @@ if app_pwd and not st.session_state.authenticated:
             st.error("密碼唔啱，請再試一次。")
     st.stop()
 
-# --- 左側 AI 模型設定欄 ---
+
+def get_gh_creds() -> tuple[str, str]:
+    return st.secrets.get("GITHUB_TOKEN", "").strip(), st.secrets.get("GITHUB_REPO", "").strip()
+
+
+@st.cache_data(ttl=60)
+def load_state() -> dict:
+    gh_token, gh_repo = get_gh_creds()
+    if gh_token and gh_repo:
+        try:
+            return load_state_from_github(gh_token, gh_repo)
+        except Exception:
+            pass
+    return json.loads(Path("data/raceday_state.json").read_text(encoding="utf-8"))
+
+
+def persist_state(new_state: dict, commit_msg: str) -> bool:
+    """更新時間並永久同步寫回 GitHub。"""
+    new_state["last_updated"] = datetime.now(HKT).strftime("%Y-%m-%d %H:%M HKT")
+    gh_token, gh_repo = get_gh_creds()
+    if gh_token and gh_repo:
+        save_state_to_github(gh_token, gh_repo, new_state, commit_message=commit_msg)
+        st.cache_data.clear()
+        return True
+    Path("data/raceday_state.json").write_text(
+        json.dumps(new_state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    st.cache_data.clear()
+    return False
+
+
+def remove_sample_races(races_dict: dict) -> dict:
+    """只要貼入真實馬會排位，即刻自動洗走舊有嘅示範馬匹。"""
+    cleaned = {}
+    for k, v in races_dict.items():
+        title = str(v.get("title", ""))
+        runner_names = "".join(str(x) for x in v.get("runners", {}).values())
+        if "示範" in title or "示範馬匹" in runner_names:
+            continue
+        cleaned[k] = v
+    return cleaned
+
+
+state = load_state()
+
+# --- 左側欄：AI 模型 ＋ 開新賽日（一鍵清空示範馬） ---
 with st.sidebar:
     st.header("⚙️ AI 模型設定")
     model_choice = st.selectbox(
@@ -47,44 +94,61 @@ with st.sidebar:
             "qwen/qwen2.5-vl-72b-instruct:free",
             "自訂模型名稱",
         ],
-        help="帶 :free 尾段為免費額度模型；如已於 OpenRouter 充值，建議揀 google/gemini-2.5-flash 最穩定。",
     )
     if model_choice == "自訂模型名稱":
         active_model = st.text_input("貼上 OpenRouter Model ID", value="google/gemini-2.5-flash")
     else:
         active_model = model_choice
-    st.caption(f"目前使用：`{active_model}`")
 
+    gh_token_check, gh_repo_check = get_gh_creds()
+    if gh_token_check and gh_repo_check:
+        st.success("✅ GitHub 永久存檔已連線")
+    else:
+        st.warning("⚠️ 未設 GITHUB_TOKEN（刷新後會還原）")
 
-# --- 2. 讀取賽日最新狀態 ---
-@st.cache_data(ttl=60)
-def load_state():
-    gh_token = st.secrets.get("GITHUB_TOKEN", "")
-    gh_repo = st.secrets.get("GITHUB_REPO", "")
-    if gh_token and gh_repo:
-        url = f"https://raw.githubusercontent.com/{gh_repo}/main/data/raceday_state.json"
-        resp = requests.get(url, headers={"Authorization": f"token {gh_token}"}, timeout=10)
-        if resp.status_code == 200:
-            return resp.json()
-    return json.loads(Path("data/raceday_state.json").read_text(encoding="utf-8"))
+    st.divider()
+    st.header("📅 開新賽日設定")
+    with st.form("new_raceday_form"):
+        nd_date = st.text_input("賽事日期", value=datetime.now(HKT).strftime("%Y-%m-%d"))
+        nd_venue = st.selectbox("馬場", ["沙田 (ST)", "快活谷 (HV)"])
+        nd_course = st.selectbox(
+            "跑道移欄",
+            ["草地 A 跑道", "草地 A+3 跑道", "草地 B 跑道", "草地 B+2 跑道", "草地 C 跑道", "草地 C+3 跑道", "全天候泥地跑道"],
+        )
+        nd_going = st.selectbox("賽前掛牌", ["好地", "好至快", "好至黏", "黏地", "軟地", "泥地好地"])
+        clear_old = st.checkbox("同時清空舊場次及示範馬匹", value=True)
+        if st.form_submit_button("💾 儲存賽日設定至 GitHub", use_container_width=True):
+            state["date"] = nd_date.strip()
+            state["venue"] = nd_venue
+            state["course"] = nd_course
+            state["weather"]["district"] = "灣仔" if "快活谷" in nd_venue else "沙田"
+            state["weather"]["going"] = nd_going
+            if clear_old:
+                state["races"] = {}
+                state["track_bias"] = {
+                    "sample_races": 0,
+                    "pace_bias": "待開跑觀察",
+                    "lane_bias": "待開跑觀察",
+                    "notes": f"賽前基準：{nd_venue} {nd_course}，開跑後隨實戰更新。",
+                }
+            try:
+                persist_state(state, f"Init raceday {nd_date} {nd_venue}")
+                st.success("已更新賽日並寫回 GitHub！")
+                st.rerun()
+            except Exception as e:
+                st.error(f"儲存失敗：{e}")
 
-
+# --- 2. 頂部標題與實時形勢列 ---
 col_title, col_btn = st.columns([4, 1])
 with col_btn:
     if st.button("🔄 立即刷新數據", use_container_width=True):
         st.cache_data.clear()
         st.rerun()
 
-state = load_state()
-
-if "live_races" not in st.session_state:
-    st.session_state.live_races = {}
-
 with col_title:
     st.title(f"🏇 賽馬日導航｜{state['date']}")
     st.caption(f"{state['venue']} ・ {state['course']} ・ 最後更新：{state.get('last_updated', '-')}")
 
-# --- 3. 頂部實時形勢列 ---
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("場地掛牌", state["weather"]["going"])
 m2.metric("過去 1 小時雨量", f"{state['weather']['rainfall_1h_mm']} mm")
@@ -95,103 +159,137 @@ if state["weather"].get("rain_alert"):
     st.warning("🌧️ 天文台錄得實時降雨，已觸發濕地修正機制。")
 st.info(f"**場地偏差簡報（樣本：{state['track_bias']['sample_races']} 場）**：{state['track_bias']['notes']}")
 
+# --- 3. 賽日即時更新場地偏差面板（永久寫回 GitHub） ---
+with st.expander("📈 每場跑完更新當日場地偏差（自動永久同步 GitHub）", expanded=False):
+    with st.form("bias_update_form"):
+        b1, b2, b3, b4 = st.columns(4)
+        new_going = b1.selectbox(
+            "最新掛牌",
+            ["好地", "好至快", "好至黏", "黏地", "軟地", "泥地好地"],
+            index=0,
+        )
+        new_samples = b2.number_input("已觀察場數", min_value=0, max_value=11, value=int(state["track_bias"].get("sample_races", 0)))
+        new_pace = b3.selectbox("步速偏差", ["待開跑觀察", "利前置放頭", "均勢（正常）", "利後上追趕"])
+        new_lane = b4.selectbox("跑線偏差", ["待開跑觀察", "利貼內欄", "中疊較順", "外疊場地較快", "全場均勻"])
+        new_notes = st.text_input("實戰偏差簡評", value=state["track_bias"].get("notes", ""))
+        if st.form_submit_button("💾 更新偏差並永久存檔", type="primary"):
+            state["weather"]["going"] = new_going
+            state["track_bias"] = {
+                "sample_races": int(new_samples),
+                "pace_bias": new_pace,
+                "lane_bias": new_lane,
+                "notes": new_notes.strip(),
+            }
+            try:
+                persist_state(state, f"Update track bias after {new_samples} races")
+                st.success("已更新當日場地偏差並同步 GitHub！")
+                st.rerun()
+            except Exception as e:
+                st.error(f"儲存失敗：{e}")
+
 st.divider()
 
-# --- 4. 場次選擇（合併檔案資料同即時貼表生成嘅場次） ---
-all_races = dict(state["races"])
-all_races.update(st.session_state.live_races)
-race_keys = list(all_races.keys())
-selected = st.selectbox("選擇分析場次", race_keys)
-race = all_races[selected]
+# --- 4. 場次選擇與三大功能分頁 ---
+all_races = state.get("races", {})
+race_keys = sorted(all_races.keys(), key=lambda x: int(x[1:]) if x.startswith("R") and x[1:].isdigit() else 99)
+
+selected = st.selectbox("選擇已載入場次", race_keys) if race_keys else None
+race = all_races[selected] if selected else None
 
 tab1, tab2, tab3 = st.tabs(["🎯 心水與多彩池注碼", "🐎 晨操與歷史數據庫", "🎬 試閘睇片 / 亮相圈 AI 分析"])
 
 with tab1:
-    # --- A. 貼上馬會官方排位表即時生成（防資料出錯核心入口） ---
-    with st.expander("📋 貼上馬會官方排位表 → AI 即時核對馬名並生成全套彩池心水", expanded=False):
+    # 沒有真實場次或仲有示範馬時，自動展開貼表框方便即刻輸入真實馬會排位
+    has_only_sample = (not race) or ("示範" in str(race.get("title", "")))
+    with st.expander("📋 貼上馬會官方排位表 → 自動鎖定真實馬名並永久存檔至 GitHub", expanded=has_only_sample):
         st.caption(
-            "直接喺香港賽馬會排位表全選複製該場資料並貼入下面；系統會先鎖定「馬號 ⇄ 馬名」，"
-            "確保心水同位置Q、三重彩、四重彩絕唔會對錯馬名或馬號。"
+            "直接喺香港賽馬會網站排位表全選複製該場資料並貼入下面；按下生成後會永久存返 GitHub，"
+            "並自動清除示範馬匹，確保版面全數顯示馬會真實馬名。"
         )
         rc_c1, rc_c2 = st.columns([1, 3])
-        new_race_code = rc_c1.text_input("場次代號", value=selected, placeholder="例如：R1 / R2")
-        new_race_title = rc_c2.text_input("場次資料", value=race["title"], placeholder="例如：第1場｜第四班 1400米 沙田草地")
+        default_code = f"R{len(race_keys) + 1}" if (race_keys and not has_only_sample) else "R1"
+        new_race_code = rc_c1.text_input("場次代號", value=default_code, placeholder="R1 / R2 / R3")
+        new_race_title = rc_c2.text_input("場次資料", placeholder="例如：第1場｜第四班 1400米 沙田草地")
         raw_rc = st.text_area(
             "貼上馬會排位表原文",
             height=150,
-            placeholder="直接複製馬會排位表貼喺呢度（例如：\n1  1  精算無雙  L438  135  蔡明紹  14  蔡約翰 ...\n2  2/5/2  星系之錶  L509  129  麥文堅  5  文家良 ...）",
+            placeholder="直接複製馬會官網排位表貼喺呢度...",
         )
-        extra_rc_note = st.text_input("額外臨場／賠率備註（可留空）", placeholder="例：6號臨場落飛至2.5倍，2號試泥閘好")
+        extra_rc_note = st.text_input("額外晨操／賠率／亮相圈備註（可留空）", placeholder="例：6號試泥閘好，臨場落飛至2.5倍")
 
         parsed_runners = parse_hkjc_racecard(raw_rc) if raw_rc.strip() else {}
         if parsed_runners:
             preview_str = " ｜ ".join(f"#{k} {v}" for k, v in sorted(parsed_runners.items(), key=lambda x: int(x[0])))
-            st.success(f"✅ 已成功核對 {len(parsed_runners)} 匹官方出賽馬：{preview_str}")
+            st.success(f"✅ 已鎖定 {len(parsed_runners)} 匹真實馬匹：{preview_str}")
         elif raw_rc.strip():
-            st.warning("暫時未識別到「馬號＋中文馬名」，請確認每行開頭係馬匹編號（1–14）並包含中文馬名。")
+            st.warning("未識別到「馬號＋中文馬名」，請確認每行以馬號（1–14）開頭並包含中文馬名。")
 
-        if st.button("🚀 按官方排位生成心水＋全套彩池", type="primary", use_container_width=True):
+        if st.button("🚀 生成真實馬名心水＋全套彩池並永久存檔", type="primary", use_container_width=True):
             api_key = st.secrets.get("OPENROUTER_API_KEY", "").strip()
             if not api_key:
                 st.error("未搵到 OPENROUTER_API_KEY，請檢查 Streamlit Secrets。")
             elif not parsed_runners:
-                st.error("請先貼上包含馬號同中文馬名嘅馬會排位表，待核對清單出現後再按生成。")
+                st.error("請先貼上馬會排位表，待上面綠色核對清單出現後再按生成。")
             else:
+                code_key = new_race_code.strip().upper() or "R1"
                 race_ctx = (
                     f"{state['date']}｜{state['venue']} {state['course']}\n"
                     f"掛牌：{state['weather']['going']}｜過去1小時雨量：{state['weather']['rainfall_1h_mm']}mm\n"
                     f"當日偏差：{state['track_bias']['pace_bias']} / {state['track_bias']['lane_bias']}（{state['track_bias']['notes']}）"
                 )
-                with st.spinner("正在按馬會官方排位推演步速、核對馬名及配搭多彩池組合..."):
+                with st.spinner("正在核對真實馬名、分析步速、配搭多彩池並寫回 GitHub..."):
                     try:
                         new_plan = generate_full_race_plan(
                             api_key=api_key,
                             model_name=active_model,
-                            race_title=new_race_title.strip() or new_race_code,
+                            race_title=new_race_title.strip() or f"{code_key} 馬會官方排位分析",
                             race_context=race_ctx,
                             raw_racecard_text=raw_rc,
                             runners=parsed_runners,
                             extra_notes=extra_rc_note,
                         )
-                        code_key = new_race_code.strip().upper() or selected
-                        st.session_state.live_races[code_key] = new_plan
-                        st.success(f"已完成 {code_key} 官方核對及全彩池分析！")
+                        cleaned_races = remove_sample_races(state.get("races", {}))
+                        cleaned_races[code_key] = new_plan
+                        state["races"] = cleaned_races
+                        synced = persist_state(state, f"Save real race {code_key} picks & pools")
+                        if synced:
+                            st.success(f"✅ {code_key} 真實心水同多彩池已永久存檔至 GitHub！")
+                        else:
+                            st.warning(f"已生成 {code_key}，但尚未設定 GITHUB_TOKEN，請盡快補填以啟用永久同步。")
                         st.rerun()
                     except Exception as e:
-                        st.error(f"生成失敗：{e}")
+                        st.error(f"生成或存檔失敗：{e}")
 
-    # --- B. 核心心水馬匹（強制顯示 #馬號 馬名） ---
-    st.subheader(f"{race['title']}｜預計步速：{race['expected_pace']}")
-    runners_map = race.get("runners", {})
+    if race:
+        st.subheader(f"{race['title']}｜預計步速：{race['expected_pace']}")
+        runners_map = race.get("runners", {})
 
-    for p in race.get("top_picks", []):
-        official_name = runners_map.get(str(p["horse_no"]), p.get("name", "未核對馬名"))
-        with st.container(border=True):
-            st.markdown(
-                f"### #{p['horse_no']} {official_name} "
-                f"`{p['role']}` ｜ 綜合評分：**{p['score']}** ｜ 晨操：**{p.get('trackwork_grade', '-')}**"
-            )
-            st.write(p["reason"])
+        for p in race.get("top_picks", []):
+            official_name = runners_map.get(str(p["horse_no"]), p.get("name", "未核對馬名"))
+            with st.container(border=True):
+                st.markdown(
+                    f"### #{p['horse_no']} {official_name} "
+                    f"`{p['role']}` ｜ 綜合評分：**{p['score']}** ｜ 晨操：**{p.get('trackwork_grade', '-')}**"
+                )
+                st.write(p["reason"])
 
-    # --- C. 多彩池投注組合（全部強制帶齊 #馬號 馬名） ---
-    st.markdown("### 💰 多彩池投注組合參考（已鎖定馬號＋馬名）")
-    pools = race.get("betting_pools", [])
-    if pools:
-        p_col1, p_col2 = st.columns(2)
-        for idx, bp in enumerate(pools):
-            target_col = p_col1 if idx % 2 == 0 else p_col2
-            with target_col:
-                with st.container(border=True):
-                    st.markdown(f"**{bp['pool']}** `{bp.get('strategy', '')}`")
-                    st.markdown(f"👉 **{bp['selection_display']}**")
-                    st.caption(f"思路：{bp.get('reason', '-')}")
-                    if bp.get("flexi_tip"):
-                        st.caption(f"💡 門檻／靈活玩：{bp['flexi_tip']}")
+        st.markdown("### 💰 多彩池投注組合參考（已鎖定真實馬號＋馬名）")
+        pools = race.get("betting_pools", [])
+        if pools:
+            p_col1, p_col2 = st.columns(2)
+            for idx, bp in enumerate(pools):
+                target_col = p_col1 if idx % 2 == 0 else p_col2
+                with target_col:
+                    with st.container(border=True):
+                        st.markdown(f"**{bp['pool']}** `{bp.get('strategy', '')}`")
+                        st.markdown(f"👉 **{bp['selection_display']}**")
+                        st.caption(f"思路：{bp.get('reason', '-')}")
+                        if bp.get("flexi_tip"):
+                            st.caption(f"💡 門檻／靈活玩：{bp['flexi_tip']}")
+        if race.get("betting_ref"):
+            st.success(f"📌 **本場總策略**：{race['betting_ref']}")
     else:
-        st.info("呢一場未有細分彩池結構，請用上方「貼上馬會官方排位表」即時生成完整彩池組合。")
-
-    if race.get("betting_ref"):
-        st.success(f"📌 **本場總策略**：{race['betting_ref']}")
+        st.info("目前未載入任何場次，請喺上方貼上馬會官方排位表即可開始生成真實心水。")
 
 with tab2:
     st.subheader("📊 SQLite 歷史數據庫查詢")
@@ -227,7 +325,7 @@ with tab2:
         with st.form("add_record_form", clear_on_submit=True):
             c1, c2, c3 = st.columns(3)
             f_horse = c1.text_input("馬名", placeholder="例如：精算無雙")
-            f_date = c2.text_input("賽事日期", value="2026-12-20")
+            f_date = c2.text_input("賽事日期", value=state["date"])
             f_venue = c3.selectbox("馬場", ["沙田", "快活谷"])
 
             c4, c5, c6 = st.columns(3)
@@ -278,14 +376,15 @@ with tab3:
     )
     mode_key = "trackwork" if mode_label.startswith("🎬") else "paddock"
 
-    # 優先提供今場官方排位馬號＋馬名揀選
-    race_runner_options = [
-        f"#{k} {v}" for k, v in sorted(race.get("runners", {}).items(), key=lambda x: int(x[0]))
-    ]
+    race_runner_options = (
+        [f"#{k} {v}" for k, v in sorted(race.get("runners", {}).items(), key=lambda x: int(x[0]))]
+        if race
+        else []
+    )
     known_horses = race_runner_options + [h for h in get_all_horses() if h not in race_runner_options]
 
     h_col1, h_col2 = st.columns([2, 2])
-    picked_horse = h_col1.selectbox("揀分析對象（附馬號及馬名）", ["（手動輸入新馬名）"] + known_horses)
+    picked_horse = h_col1.selectbox("揀分析對象（附馬號及真實馬名）", ["（手動輸入新馬名）"] + known_horses)
     custom_horse = h_col2.text_input("或手動輸入馬號及馬名", placeholder="例如：#6 逍遙")
     target_horse = custom_horse.strip() if picked_horse == "（手動輸入新馬名）" else picked_horse
 
@@ -305,10 +404,10 @@ with tab3:
         elif not target_horse:
             st.error("請揀一匹馬或者輸入馬名。")
         else:
-            # 抽純馬名去查歷史數據庫（移除前面 #6 ）
             pure_name = target_horse.split(" ", 1)[1] if target_horse.startswith("#") and " " in target_horse else target_horse
+            race_title_str = race["title"] if race else "賽日待定場次"
             race_context = (
-                f"{state['date']}｜{state['venue']} {state['course']}｜{race['title']}\n"
+                f"{state['date']}｜{state['venue']} {state['course']}｜{race_title_str}\n"
                 f"掛牌：{state['weather']['going']}｜過去1小時雨量：{state['weather']['rainfall_1h_mm']}mm\n"
                 f"當日偏差：{state['track_bias']['pace_bias']} / {state['track_bias']['lane_bias']}（{state['track_bias']['notes']}）"
             )
@@ -337,6 +436,7 @@ with tab3:
                     if "402" in err_msg:
                         st.error("OpenRouter 帳戶餘額不足：請喺左邊側欄改揀帶 `:free` 嘅免費模型，或於 OpenRouter 充值。")
                     elif "429" in err_msg or "404" in err_msg:
-                        st.error("呢個免費模型暫時繁忙或已下架：請喺左邊側欄轉另一個模型，或去 openrouter.ai/models 複製一個最新免費視覺模型 ID 貼入「自訂模型名稱」。")
+                        st.error("呢個免費模型暫時繁忙或已下架：請喺左邊側欄轉另一個模型，或去 openrouter.ai/models 複製最新免費視覺模型 ID。")
                     else:
                         st.error(f"AI 分析出錯：{err_msg}")
+                           
