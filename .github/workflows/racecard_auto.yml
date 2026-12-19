@@ -2,9 +2,9 @@ name: HKJC Real Racecard & Picks Auto Fetch
 
 on:
   schedule:
-    # 賽前一日傍晚 19:00 HKT（星期二、五：UTC 11:00）
+    # 賽前一日傍晚 19:00 HKT（星期二、五）
     - cron: '0 11 * * 2,5'
-    # 賽日朝早 08:15 HKT（星期三、六、日：UTC 00:15）
+    # 賽日朝早 08:15 HKT（星期三、六、日）
     - cron: '15 0 * * 0,3,6'
   workflow_dispatch:
     inputs:
@@ -19,6 +19,7 @@ permissions:
 jobs:
   fetch-racecard:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: 下載最新專案檔案
         uses: actions/checkout@v4
@@ -28,10 +29,12 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: 安裝所需套件
-        run: pip install requests beautifulsoup4 openai
+      - name: 安裝所需套件同無頭 Chrome 瀏覽器
+        run: |
+          pip install requests beautifulsoup4 openai playwright
+          playwright install --with-deps chromium
 
-      - name: 抓取馬會真實排位並生成多彩池心水
+      - name: 抓取馬會全日真實排位並生成多彩池心水
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
           OPENROUTER_MODEL: ${{ github.event.inputs.model || 'google/gemini-2.0-flash-exp:free' }}
@@ -39,9 +42,9 @@ jobs:
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
         run: python bots/racecard_bot.py
 
-      - name: 儲存真實排位同心水回 Repo
+      - name: 儲存全日真實排位同心水回 Repo
         run: |
           git config user.name "HKJC Racecard Bot"
           git config user.email "bot@users.noreply.github.com"
           git add data/raceday_state.json
-          git diff --staged --quiet || (git commit -m "Auto-update real HKJC racecard & picks" && git push)
+          git diff --staged --quiet || (git commit -m "Auto-update full real HKJC racecard & picks" && git push)
