@@ -466,7 +466,6 @@ def fetch_all_races_with_browser() -> list[dict]:
 
     return all_infos
 
-
 def main():
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
     primary_model = os.environ.get("OPENROUTER_MODEL", "google/gemini-2.0-flash-exp:free").strip()
@@ -491,4 +490,59 @@ def main():
 
     for idx, info in enumerate(all_infos, start=1):
         race_key = f"R{idx}"
-        print(f"分析 {race_key}（{info['
+        print(f"分析 {race_key}（{info['title']}｜共 {len(info['runners'])} 匹真實馬）...")
+        if client:
+            try:
+                plan = analyze_race_with_ai(
+                    client=client,
+                    primary_model=primary_model,
+                    race_info=info,
+                    weather=state.get("weather", {}),
+                    track_bias=state.get("track_bias", {}),
+                )
+                fetched_races[race_key] = plan
+                print(f"  -> {race_key} AI 心水同 7 大彩池生成完成")
+            except Exception as e:
+                print(f"  -> {race_key} AI 暫時限速：{e}")
+                fetched_races[race_key] = build_fallback_race(info, str(e)[:80])
+            time.sleep(3)
+        else:
+            fetched_races[race_key] = build_fallback_race(info, "未設定 OPENROUTER_API_KEY")
+
+    now_str = datetime.now(HKT).strftime("%Y-%m-%d %H:%M HKT")
+    is_new_day = state.get("date") != meeting_meta["date"]
+
+    state["date"] = meeting_meta["date"]
+    state["venue"] = meeting_meta["venue"]
+    state["course"] = meeting_meta["course"]
+    state["last_updated"] = now_str
+    state["weather"]["district"] = "灣仔" if "快活谷" in meeting_meta["venue"] else "沙田"
+
+    if is_new_day:
+        state["track_bias"] = {
+            "sample_races": 0,
+            "pace_bias": "待開跑觀察",
+            "lane_bias": "待開跑觀察",
+            "notes": f"賽前基準：{meeting_meta['venue']} {meeting_meta['course']}，開跑後將隨實戰修正。",
+        }
+
+    # 徹底覆寫成全日真實場次同真實馬名，清除所有示範馬匹
+    state["races"] = fetched_races
+
+    STATE_PATH.write_text(
+        json.dumps(state, ensure_ascii=False, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    print(f"大功告成！已寫入全日 {len(fetched_races)} 場真實賽事及馬名。")
+
+    r1_picks = fetched_races.get("R1", {}).get("top_picks", [])
+    r1_preview = "、".join(f"#{p['horse_no']} {p['name']}" for p in r1_picks[:2]) if r1_picks else "點擊查看詳情"
+    send_push(
+        title=f"🏇 {meeting_meta['date']} 全日 {len(fetched_races)} 場真實心水已更新",
+        message=f"{meeting_meta['venue']} {meeting_meta['course']}｜R1 焦點：{r1_preview}",
+        priority=4,
+    )
+
+
+if __name__ == "__main__":
+    main()
