@@ -2,12 +2,12 @@
   "date": "2026-12-20",
   "venue": "沙田 (ST)",
   "course": "草地 C+3 跑道",
-  "last_updated": "08:30 HKT",
+  "last_updated": "2026-12-20 05:26 HKT",
   "weather": {
     "district": "沙田",
-    "rainfall_1h_mm": 0.0,
-    "going": "好地",
-    "rain_alert": false
+    "rainfall_1h_mm": 6.0,
+    "going": "有雨，留意最新掛牌變化",
+    "rain_alert": true
   },
   "track_bias": {
     "sample_races": 0,
