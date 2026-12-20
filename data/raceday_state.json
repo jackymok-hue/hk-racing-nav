@@ -2,7 +2,7 @@
   "date": "2026-12-20",
   "venue": "沙田 (ST)",
   "course": "草地跑道",
-  "last_updated": "2026-12-20 16:39 HKT",
+  "last_updated": "2026-12-20 17:03 HKT",
   "weather": {
     "district": "沙田",
     "rainfall_1h_mm": 0.0,
@@ -10,10 +10,11 @@
     "rain_alert": false
   },
   "track_bias": {
-    "sample_races": 0,
-    "pace_bias": "待開跑觀察",
+    "sample_races": 7,
+    "pace_bias": "均勢（正常）",
     "lane_bias": "待開跑觀察",
-    "notes": "賽前基準：沙田 C+3 跑道歷史上偏利前領及貼欄馬匹，留意頭兩場實戰驗證。"
+    "notes": "賽前基準：沙田 C+3 跑道歷史上偏利前領及貼欄馬匹，留意頭兩場實戰驗證。",
+    "draw_bias": ""
   },
   "races": {
     "R1": {
