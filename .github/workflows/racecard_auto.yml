@@ -11,7 +11,7 @@ on:
       model:
         description: 'OpenRouter 模型 ID（可留空用預設）'
         required: false
-        default: 'google/gemini-2.0-flash-exp:free'
+        default: 'openrouter/free'
 
 permissions:
   contents: write
@@ -19,7 +19,7 @@ permissions:
 jobs:
   fetch-racecard:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - name: 下載最新專案檔案
         uses: actions/checkout@v4
@@ -37,7 +37,7 @@ jobs:
       - name: 抓取馬會全日真實排位並生成多彩池心水
         env:
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          OPENROUTER_MODEL: ${{ github.event.inputs.model || 'google/gemini-2.0-flash-exp:free' }}
+          OPENROUTER_MODEL: ${{ github.event.inputs.model || 'openrouter/free' }}
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           DASHBOARD_URL: ${{ secrets.DASHBOARD_URL }}
         run: python bots/racecard_bot.py
