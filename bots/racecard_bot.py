@@ -753,13 +753,15 @@ def fetch_all_races_and_bias_with_browser() -> tuple[list[dict], dict, str]:
 
 def main():
     api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
-    primary_model = os.environ.get("OPENROUTER_MODEL", "google/gemini-2.0-flash-exp:free").strip()
+    primary_model = os.environ.get("OPENROUTER_MODEL", "openrouter/free").strip()
 
     state = json.loads(STATE_PATH.read_text(encoding="utf-8"))
     client = (
         OpenAI(
             base_url="https://openrouter.ai/api/v1",
             api_key=api_key,
+            timeout=30.0,
+            max_retries=0,
             default_headers={
                 "HTTP-Referer": "https://hk-racing-nav.streamlit.app",
                 "X-Title": "HK Racing Navigator",
@@ -777,10 +779,18 @@ def main():
     state["track_bias"] = live_bias
 
     fetched_races: dict[str, dict] = {}
+    ai_start_ts = time.time()
+    AI_TIME_BUDGET_SEC = 420  # 最多花 7 分鐘做 AI 分析，超時即先保存全部真實排位
+
     for idx, info in enumerate(all_infos, start=1):
         race_key = f"R{idx}"
         print(f"分析 {race_key}（{info['title']}｜共 {len(info['runners'])} 匹真實馬）...")
-        if client:
+        if not client:
+            fetched_races[race_key] = build_fallback_race(info, "未設定 OPENROUTER_API_KEY")
+        elif time.time() - ai_start_ts > AI_TIME_BUDGET_SEC:
+            print(f"  -> {race_key} 達到 7 分鐘保底時限，先保留真實馬名供網頁一鍵重算")
+            fetched_races[race_key] = build_fallback_race(info, "已保留真實排位，請於網頁按一鍵重算")
+        else:
             try:
                 plan = analyze_race_with_ai(
                     client=client,
@@ -794,9 +804,7 @@ def main():
             except Exception as e:
                 print(f"  -> {race_key} AI 暫時限速：{e}")
                 fetched_races[race_key] = build_fallback_race(info, str(e)[:80])
-            time.sleep(2)
-        else:
-            fetched_races[race_key] = build_fallback_race(info, "未設定 OPENROUTER_API_KEY")
+            time.sleep(1)
 
     now_str = datetime.now(HKT).strftime("%Y-%m-%d %H:%M HKT")
     state["date"] = meeting_meta["date"]
