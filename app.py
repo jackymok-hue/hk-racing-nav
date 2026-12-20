@@ -114,7 +114,7 @@ with st.sidebar:
     else:
         st.info("ℹ️ 提示：GitHub Actions 會自動更新全部場次到網頁。")
 
-# --- 2. 頂部標題與實時形勢列 ---
+# --- 2. 頂部標題與實時場地偏差列 ---
 all_races = state.get("races", {})
 race_keys = sorted(
     all_races.keys(),
@@ -131,32 +131,50 @@ with col_title:
     st.title(f"🏇 賽馬日導航｜{state['date']}（共 {len(race_keys)} 場）")
     st.caption(f"{state['venue']} ・ {state['course']} ・ 最後更新：{state.get('last_updated', '-')}")
 
+tb = state.get("track_bias", {})
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("場地掛牌", state["weather"]["going"])
 m2.metric("過去 1 小時雨量", f"{state['weather']['rainfall_1h_mm']} mm")
-m3.metric("步速偏差", state["track_bias"]["pace_bias"])
-m4.metric("跑線偏差", state["track_bias"]["lane_bias"])
+m3.metric("已統計今日實戰", f"{tb.get('sample_races', 0)} 場")
+m4.metric("跑線傾向", tb.get("lane_bias", "待觀察"))
 
 if state["weather"].get("rain_alert"):
     st.warning("🌧️ 天文台錄得實時降雨，已觸發濕地修正機制。")
-st.info(f"**場地偏差簡報（樣本：{state['track_bias']['sample_races']} 場）**：{state['track_bias']['notes']}")
 
-with st.expander("📈 每場跑完更新當日場地偏差", expanded=False):
+st.info(
+    f"**🧭 場地偏差與檔位優勢總覽（樣本：{tb.get('sample_races', 0)} 場）**\n\n"
+    f"- **檔位優勢**：{tb.get('draw_bias', '待統計')}\n"
+    f"- **步速跑法**：{tb.get('pace_bias', '待觀察')}\n"
+    f"- **簡報**：{tb.get('notes', '-')}"
+)
+
+# 透明展示今日已跑場次嘅真實賽果、檔位同走位，讓你一眼驗證 AI 嘅分析依據
+completed_races = tb.get("completed_races", [])
+if completed_races:
+    with st.expander(f"📊 查看今日已跑 {len(completed_races)} 場實戰賽果（檔位與沿途走位依據）", expanded=False):
+        for cr in completed_races:
+            st.markdown(f"- **{cr['race']}**（{cr['going']}）：{cr['result']}")
+
+with st.expander("📈 手動補充／微調當日場地偏差", expanded=False):
     with st.form("bias_update_form"):
         b1, b2, b3, b4 = st.columns(4)
         new_going = b1.selectbox("最新掛牌", ["好地", "好至快", "好至黏", "黏地", "軟地", "泥地好地"])
-        new_samples = b2.number_input("已觀察場數", min_value=0, max_value=11, value=int(state["track_bias"].get("sample_races", 0)))
+        new_samples = b2.number_input("已觀察場數", min_value=0, max_value=11, value=int(tb.get("sample_races", 0)))
         new_pace = b3.selectbox("步速偏差", ["待開跑觀察", "利前置放頭", "均勢（正常）", "利後上追趕"])
         new_lane = b4.selectbox("跑線偏差", ["待開跑觀察", "利貼內欄", "中疊較順", "外疊場地較快", "全場均勻"])
-        new_notes = st.text_input("實戰偏差簡評", value=state["track_bias"].get("notes", ""))
+        new_draw = st.text_input("檔位優勢補充", value=tb.get("draw_bias", ""))
+        new_notes = st.text_input("實戰偏差簡評", value=tb.get("notes", ""))
         if st.form_submit_button("💾 更新偏差", type="primary"):
             state["weather"]["going"] = new_going
-            state["track_bias"] = {
-                "sample_races": int(new_samples),
-                "pace_bias": new_pace,
-                "lane_bias": new_lane,
-                "notes": new_notes.strip(),
-            }
+            state["track_bias"].update(
+                {
+                    "sample_races": int(new_samples),
+                    "pace_bias": new_pace,
+                    "lane_bias": new_lane,
+                    "draw_bias": new_draw.strip(),
+                    "notes": new_notes.strip(),
+                }
+            )
             try:
                 persist_state(state, f"Update track bias after {new_samples} races")
                 st.success("已更新當日場地偏差！")
@@ -166,7 +184,7 @@ with st.expander("📈 每場跑完更新當日場地偏差", expanded=False):
 
 st.divider()
 
-# --- 3. 四大分頁（新增全日場次總覽） ---
+# --- 3. 四大分頁 ---
 tab_all, tab_single, tab_hist, tab_media = st.tabs(
     ["📋 全日所有場次總覽", "🎯 單場心水與多彩池", "🐎 晨操與歷史數據庫", "🎬 試閘睇片 / 亮相圈 AI 分析"]
 )
@@ -182,6 +200,8 @@ with tab_all:
             r_map = r_data.get("runners", {})
             with st.container(border=True):
                 st.markdown(f"### {rk}｜{r_data.get('title', rk)} `預計步速：{r_data.get('expected_pace', '-')}`")
+                if r_data.get("bias_draw_analysis"):
+                    st.caption(f"🧭 偏差與檔位分析：{r_data['bias_draw_analysis']}")
                 picks = r_data.get("top_picks", [])
                 if picks:
                     pick_badges = " ｜ ".join(
@@ -211,18 +231,20 @@ with tab_single:
         h_left, h_right = st.columns([3, 1])
         h_left.subheader(f"{selected}｜{race.get('title', selected)}（預計步速：{race.get('expected_pace', '-')}）")
 
-        # 如該場次想結合最新場地偏差即場重算，一鍵即可重跑，唔使再貼表
         if race.get("summary_text") and h_right.button("🤖 結合最新偏差重算今場", use_container_width=True):
             api_key = st.secrets.get("OPENROUTER_API_KEY", "").strip()
             if not api_key:
                 st.error("未搵到 OPENROUTER_API_KEY。")
             else:
+                completed_str = "；".join(f"{c['race']}:{c['result']}" for c in completed_races)
                 race_ctx = (
                     f"{state['date']}｜{state['venue']} {state['course']}\n"
                     f"掛牌：{state['weather']['going']}｜雨量：{state['weather']['rainfall_1h_mm']}mm\n"
-                    f"當日偏差：{state['track_bias']['pace_bias']} / {state['track_bias']['lane_bias']}（{state['track_bias']['notes']}）"
+                    f"當日場地偏差（已跑{tb.get('sample_races', 0)}場）：步速 {tb.get('pace_bias')}｜跑線 {tb.get('lane_bias')}｜檔位 {tb.get('draw_bias')}\n"
+                    f"詳細簡報：{tb.get('notes', '')}\n"
+                    f"今日已跑賽果：{completed_str or '暫無'}"
                 )
-                with st.spinner(f"正在重新分析 {selected} 全部真實馬匹..."):
+                with st.spinner(f"正在結合最新實戰偏差同檔位優勢重算 {selected}..."):
                     try:
                         updated = generate_full_race_plan(
                             api_key=api_key,
@@ -231,15 +253,22 @@ with tab_single:
                             race_context=race_ctx,
                             raw_racecard_text=race["summary_text"],
                             runners=runners_map,
+                            extra_notes="請喺每隻馬嘅原因中明確交代檔位優勢同今日實戰場地偏差對佢嘅影響。",
                         )
                         updated["runner_details"] = race.get("runner_details", [])
                         updated["summary_text"] = race["summary_text"]
+                        updated["bias_draw_analysis"] = (
+                            f"已於 {datetime.now(HKT).strftime('%H:%M')} 結合最新實戰偏差重算（{tb.get('draw_bias', tb.get('notes', ''))}）。"
+                        )
                         state["races"][selected] = updated
-                        persist_state(state, f"Re-analyze {selected}")
-                        st.success(f"{selected} 已重算並更新！")
+                        persist_state(state, f"Re-analyze {selected} with live bias")
+                        st.success(f"{selected} 已結合最新場地偏差重算並更新！")
                         st.rerun()
                     except Exception as e:
                         st.error(f"重算失敗：{e}")
+
+        if race.get("bias_draw_analysis"):
+            st.warning(f"🧭 **今場場地偏差與檔位優勢拆解**：{race['bias_draw_analysis']}")
 
         for p in race.get("top_picks", []):
             official_name = runners_map.get(str(p["horse_no"]), p.get("name", "未核對馬名"))
@@ -276,7 +305,6 @@ with tab_single:
         selected, race = None, None
         st.info("尚未載入任何場次。")
 
-    # 保留手動貼表作為後備入口
     with st.expander("🛠️ 後備工具：手動貼上馬會排位表補充／覆蓋場次", expanded=False):
         rc_c1, rc_c2 = st.columns([1, 3])
         new_race_code = rc_c1.text_input("場次代號", value=selected or "R1")
@@ -289,7 +317,7 @@ with tab_single:
             api_key = st.secrets.get("OPENROUTER_API_KEY", "").strip()
             if api_key and parsed_runners:
                 code_key = new_race_code.strip().upper() or "R1"
-                race_ctx = f"{state['date']}｜{state['venue']} {state['course']}｜{state['weather']['going']}"
+                race_ctx = f"{state['date']}｜{state['venue']} {state['course']}｜{state['weather']['going']}｜{tb.get('notes', '')}"
                 with st.spinner("正在生成..."):
                     new_plan = generate_full_race_plan(
                         api_key=api_key,
@@ -367,7 +395,7 @@ with tab_media:
             race_context = (
                 f"{state['date']}｜{state['venue']} {state['course']}｜{race_title_str}\n"
                 f"掛牌：{state['weather']['going']}｜雨量：{state['weather']['rainfall_1h_mm']}mm\n"
-                f"當日偏差：{state['track_bias']['pace_bias']} / {state['track_bias']['lane_bias']}"
+                f"當日偏差：{tb.get('pace_bias')} / {tb.get('lane_bias')} / {tb.get('draw_bias')}"
             )
             hist_text = format_profile_for_ai(get_horse_profile(pure_name))
             with st.spinner("正在抽幀並交由 AI 分析..."):
